@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
 const app=express();
-const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:false}});
+const pool=process.env.DATABASE_URL?new pg.Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:false}}):null;
 const s3=process.env.S3_ENDPOINT?new S3Client({region:process.env.S3_REGION||'auto',endpoint:process.env.S3_ENDPOINT,credentials:{accessKeyId:process.env.S3_ACCESS_KEY_ID,secretAccessKey:process.env.S3_SECRET_ACCESS_KEY}}):null;
 app.use(helmet());
 app.use(cors({origin:(process.env.FRONTEND_URL||'').split(',').filter(Boolean),credentials:true}));
@@ -23,7 +23,7 @@ const fail=(res,status,message)=>res.status(status).json({error:message});
 function auth(req,res,next){try{const token=(req.headers.authorization||'').replace(/^Bearer /,'');if(!token)throw 0;req.user=jwt.verify(token,process.env.JWT_SECRET);next();}catch{return fail(res,401,'Kirish talab qilinadi');}}
 function role(...roles){return(req,res,next)=>roles.includes(req.user.role)?next():fail(res,403,'Бу амал учун рухсат йўқ');}
 const sign=u=>jwt.sign({id:u.id,email:u.email,role:u.role},process.env.JWT_SECRET,{expiresIn:'7d'});
-app.get('/healthz',async(_req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true,service:'vexli-api'});}catch{res.status(503).json({ok:false});}});
+app.get('/healthz',async(_req,res)=>{if(!pool)return res.json({ok:true,service:'vexli-api',databaseConfigured:false});try{await pool.query('SELECT 1');res.json({ok:true,service:'vexli-api',databaseConfigured:true});}catch{res.status(503).json({ok:false,databaseConfigured:true});}});\napp.use('/api',(req,res,next)=>pool?next():res.status(503).json({error:'Маълумотлар базаси ҳали уланмаган'}));
 app.post('/api/auth/register',async(req,res)=>{const schema=z.object({name:z.string().min(2).max(80),email:z.string().email(),password:z.string().min(8).max(100),seller:z.boolean().optional()});const p=schema.safeParse(req.body);if(!p.success)return fail(res,400,'Маълумотлар нотўғри');try{const hash=await bcrypt.hash(p.data.password,12);const q=await pool.query('INSERT INTO users(name,email,password_hash,role) VALUES($1,$2,$3,$4) RETURNING id,name,email,role',[p.data.name,p.data.email.toLowerCase(),hash,p.data.seller?'seller':'buyer']);const u=q.rows[0];res.status(201).json({token:sign(u),user:u});}catch(e){if(e.code==='23505')return fail(res,409,'Бу email аввал рўйхатдан ўтган');return fail(res,500,'Рўйхатдан ўтишда хатолик');}});
 app.post('/api/auth/login',async(req,res)=>{const p=z.object({email:z.string().email(),password:z.string()}).safeParse(req.body);if(!p.success)return fail(res,400,'Email ёки пароль нотўғри');const q=await pool.query('SELECT * FROM users WHERE email=$1',[p.data.email.toLowerCase()]);const u=q.rows[0];if(!u||!await bcrypt.compare(p.data.password,u.password_hash))return fail(res,401,'Email ёки пароль нотўғри');res.json({token:sign(u),user:{id:u.id,name:u.name,email:u.email,role:u.role}});});
 app.get('/api/me',auth,async(req,res)=>{const q=await pool.query('SELECT id,name,email,role,created_at FROM users WHERE id=$1',[req.user.id]);res.json(q.rows[0]||null);});
@@ -39,5 +39,5 @@ app.get('/api/admin/products',auth,role('admin'),async(_req,res)=>{const r=await
 app.patch('/api/admin/products/:id',auth,role('admin'),async(req,res)=>{const status=z.enum(['published','rejected','archived']).safeParse(req.body.status);if(!status.success)return fail(res,400,'Статус нотўғри');const r=await pool.query('UPDATE products SET status=$1 WHERE id=$2 RETURNING id,status',[status.data,req.params.id]);if(!r.rowCount)return fail(res,404,'Модель топилмади');res.json(r.rows[0]);});
 app.use((err,_req,res,_next)=>{console.error(err);res.status(500).json({error:'Серверда кутилмаган хатолик'});});
 const port=Number(process.env.PORT||10000);
-async function boot(){if(!process.env.DATABASE_URL||!process.env.JWT_SECRET)throw new Error('DATABASE_URL ва JWT_SECRET керак');const sql=await readFile(new URL('./schema.sql',import.meta.url),'utf8');await pool.query(sql);app.listen(port,'0.0.0.0',()=>console.log('VEXLI API listening on '+port));}
+async function boot(){if(!process.env.JWT_SECRET)throw new Error('JWT_SECRET керак');if(pool){const sql=await readFile(new URL('./schema.sql',import.meta.url),'utf8');await pool.query(sql);}else console.log('Database is not configured yet; API routes are temporarily disabled.');app.listen(port,'0.0.0.0',()=>console.log('VEXLI API listening on '+port));}
 boot().catch(e=>{console.error(e);process.exit(1);});
