@@ -1,0 +1,14 @@
+name: VEXLI uptime check
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check VEXLI website
+        run: |
+          code=$(curl -L -sS -o /dev/null -w "%{http_code}" --max-time 30 https://vexli-marketplace.onrender.com)
+          echo "VEXLI HTTP status: $code"
+          test "$code" -ge 200 -a "$code" -lt 400
